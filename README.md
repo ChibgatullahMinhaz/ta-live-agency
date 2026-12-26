@@ -15,7 +15,20 @@ run `pnpm install`, `pnpm dev` for development, or `pnpm run build` for a
 production build. Values prefixed with `VITE_` are exposed to the browser and
 must not contain secrets.
 
-The Dockerfile also expects an `nginx.conf` file, which is currently missing.
+## Production deployment
+
+After restoring `package.json`, configure the production `VITE_` values in a
+local `.env` file or the deployment environment, then run:
+
+```sh
+docker compose up -d --build
+```
+
+The container listens on `127.0.0.1:8080` by default; set `AGENCY_PORT` to
+change the host port. Use a reverse proxy with HTTPS to expose it publicly.
+Vite embeds these values at build time, so rebuild the image after changing
+them. The `.env` files are excluded from the Docker build context; Compose
+passes the required values as build arguments.
 
 ## App branding
 
