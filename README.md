@@ -9,11 +9,13 @@ The project expects Node.js, pnpm, and a `package.json` manifest. The manifest i
 currently missing from this workspace and must be restored before dependencies
 can be installed or the app can be built.
 
-Once the manifest is restored, configure the Vite environment variables for the
-API and Firebase (see `src/Firebase/Firebase.config.ts` and `Dockerfile`), then
-run `pnpm install`, `pnpm dev` for development, or `pnpm run build` for a
-production build. Values prefixed with `VITE_` are exposed to the browser and
-must not contain secrets.
+Once the manifest is restored, ensure its package-manager setting is compatible
+with pnpm 11.15.1 and that it defines a `build` script. Configure the Vite
+environment variables for the API and Firebase (see
+`src/Firebase/Firebase.config.ts` and `Dockerfile`), then run
+`pnpm install --frozen-lockfile`, `pnpm dev` for development, or
+`pnpm run build` for a production build. Values prefixed with `VITE_` are exposed
+to the browser and must not contain secrets.
 
 ## Production deployment
 
@@ -21,14 +23,46 @@ After restoring `package.json`, configure the production `VITE_` values in a
 local `.env` file or the deployment environment, then run:
 
 ```sh
-docker compose up -d --build
+docker compose -p ta-live-agency up -d --build --remove-orphans
 ```
 
-The container listens on `127.0.0.1:8080` by default; set `AGENCY_PORT` to
-change the host port. Use a reverse proxy with HTTPS to expose it publicly.
-Vite embeds these values at build time, so rebuild the image after changing
-them. The `.env` files are excluded from the Docker build context; Compose
-passes the required values as build arguments.
+The instance listens on `127.0.0.1:3205`. The command removes obsolete containers
+belonging to the `ta-live-agency` Compose project. Use an HTTPS reverse proxy
+to expose it publicly. Vite embeds these values at build time,
+so rebuild the image after changing them. The `.env` files are excluded from
+the Docker build context; Compose passes the values as build arguments. The
+health check verifies that Nginx serves the page, not that Firebase or the API
+works.
+
+The local image is named `local/ta-live-client-agency:latest` by default. Set
+`DOCKER_HUB_USERNAME` and `IMAGE_TAG` to select a registry image.
+
+### GitHub Actions deployment
+
+After the manifest is restored, pull requests to `main` build the app and a
+Docker image using placeholder Vite values. Pushes to `main` build and publish
+the image with production values and deploy the commit-SHA tag to the VPS.
+
+Set these GitHub Actions repository secrets:
+
+- `DOCKER_HUB_USERNAME` and `DOCKER_HUB_TOKEN` with push access to
+  `ta-live-client-agency`.
+- `VPS_HOST`, `VPS_USERNAME`, `VPS_SSH_KEY`, `VPS_HOST_FINGERPRINT` (the
+  SHA256 SSH host-key fingerprint verified through a trusted channel), and
+  `VPS_APP_DIR` (an existing writable directory dedicated to this app).
+- `VITE_BASE_URL`, `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
+  `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
+  `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` are required.
+  Configure `VITE_FIREBASE_DATABASE_URL`, `VITE_CLOUD_PUB`, and
+  `VITE_FIREBASE_MEASUREMENT_ID` when needed. These values are public in the
+  resulting bundle.
+
+The VPS needs Docker Engine, Docker Compose with `up --wait` support, Docker
+permissions for the SSH user, and available port 3205. Set up the
+reverse proxy separately. The `production` GitHub environment can require
+approval. Deployment removes obsolete containers in the `ta-live-agency`
+Compose project and waits for the Nginx health check. With one instance,
+deployment can cause downtime and does not automatically roll back on failure.
 
 ## App branding
 

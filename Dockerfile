@@ -3,7 +3,7 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@11.15.1 --activate
 RUN pnpm install --frozen-lockfile
 
 # Build args for Vite env vars
@@ -28,6 +28,14 @@ ENV VITE_FIREBASE_STORAGE_BUCKET=$VITE_FIREBASE_STORAGE_BUCKET
 ENV VITE_FIREBASE_MESSAGING_SENDER_ID=$VITE_FIREBASE_MESSAGING_SENDER_ID
 ENV VITE_FIREBASE_APP_ID=$VITE_FIREBASE_APP_ID
 ENV VITE_FIREBASE_MEASUREMENT_ID=$VITE_FIREBASE_MEASUREMENT_ID
+
+RUN : "${VITE_BASE_URL:?VITE_BASE_URL is required}" \
+ && : "${VITE_FIREBASE_API_KEY:?VITE_FIREBASE_API_KEY is required}" \
+ && : "${VITE_FIREBASE_AUTH_DOMAIN:?VITE_FIREBASE_AUTH_DOMAIN is required}" \
+ && : "${VITE_FIREBASE_PROJECT_ID:?VITE_FIREBASE_PROJECT_ID is required}" \
+ && : "${VITE_FIREBASE_STORAGE_BUCKET:?VITE_FIREBASE_STORAGE_BUCKET is required}" \
+ && : "${VITE_FIREBASE_MESSAGING_SENDER_ID:?VITE_FIREBASE_MESSAGING_SENDER_ID is required}" \
+ && : "${VITE_FIREBASE_APP_ID:?VITE_FIREBASE_APP_ID is required}"
 
 COPY . .
 RUN pnpm run build

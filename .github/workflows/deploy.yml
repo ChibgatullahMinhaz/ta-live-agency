@@ -1,0 +1,130 @@
+name: TA Live Agency CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.15.1 --activate
+          pnpm install --frozen-lockfile
+      - name: Build agency
+        run: pnpm run build
+      - name: Verify Docker image
+        if: github.event_name == 'pull_request'
+        run: |
+          docker build -t ta-live-agency:ci \
+            --build-arg VITE_BASE_URL=https://example.invalid \
+            --build-arg VITE_FIREBASE_API_KEY=placeholder \
+            --build-arg VITE_FIREBASE_AUTH_DOMAIN=example.invalid \
+            --build-arg VITE_FIREBASE_PROJECT_ID=placeholder \
+            --build-arg VITE_FIREBASE_STORAGE_BUCKET=placeholder \
+            --build-arg VITE_FIREBASE_MESSAGING_SENDER_ID=placeholder \
+            --build-arg VITE_FIREBASE_APP_ID=placeholder .
+
+  docker:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_TOKEN }}
+      - name: Build and push agency
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            VITE_BASE_URL=${{ secrets.VITE_BASE_URL }}
+            VITE_CLOUD_PUB=${{ secrets.VITE_CLOUD_PUB }}
+            VITE_FIREBASE_API_KEY=${{ secrets.VITE_FIREBASE_API_KEY }}
+            VITE_FIREBASE_AUTH_DOMAIN=${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+            VITE_FIREBASE_DATABASE_URL=${{ secrets.VITE_FIREBASE_DATABASE_URL }}
+            VITE_FIREBASE_PROJECT_ID=${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+            VITE_FIREBASE_STORAGE_BUCKET=${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+            VITE_FIREBASE_MESSAGING_SENDER_ID=${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+            VITE_FIREBASE_APP_ID=${{ secrets.VITE_FIREBASE_APP_ID }}
+            VITE_FIREBASE_MEASUREMENT_ID=${{ secrets.VITE_FIREBASE_MEASUREMENT_ID }}
+          cache-from: type=registry,ref=${{ secrets.DOCKER_HUB_USERNAME }}/ta-live-client-agency:buildcache
+          cache-to: type=registry,ref=${{ secrets.DOCKER_HUB_USERNAME }}/ta-live-client-agency:buildcache,mode=max
+          tags: |
+            docker.io/${{ secrets.DOCKER_HUB_USERNAME }}/ta-live-client-agency:latest
+            docker.io/${{ secrets.DOCKER_HUB_USERNAME }}/ta-live-client-agency:${{ github.sha }}
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docker
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check VPS host fingerprint
+        env:
+          VPS_HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
+        run: |
+          if [ -z "$VPS_HOST_FINGERPRINT" ]; then
+            echo "VPS_HOST_FINGERPRINT secret is empty."
+            exit 1
+          fi
+      - name: Copy Compose file to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          source: compose.yaml
+          target: ${{ secrets.VPS_APP_DIR }}
+          overwrite: true
+      - name: Deploy on VPS
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
+          DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
+          DOCKER_HUB_TOKEN: ${{ secrets.DOCKER_HUB_TOKEN }}
+          IMAGE_TAG: ${{ github.sha }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          envs: VPS_APP_DIR,DOCKER_HUB_USERNAME,DOCKER_HUB_TOKEN,IMAGE_TAG
+          script: |
+            set -eu
+            : "${VPS_APP_DIR:?VPS_APP_DIR is required}"
+            : "${DOCKER_HUB_USERNAME:?DOCKER_HUB_USERNAME is required}"
+            : "${DOCKER_HUB_TOKEN:?DOCKER_HUB_TOKEN is required}"
+            cd "$VPS_APP_DIR"
+            umask 077
+            docker_config=$(mktemp -d)
+            cleanup() {
+              rm -f "$docker_config/config.json"
+              rmdir "$docker_config"
+            }
+            trap cleanup EXIT
+            export DOCKER_CONFIG="$docker_config" DOCKER_HUB_USERNAME IMAGE_TAG
+            printf '%s' "$DOCKER_HUB_TOKEN" | docker login docker.io -u "$DOCKER_HUB_USERNAME" --password-stdin
+            docker compose -p ta-live-agency -f compose.yaml pull
+            docker compose -p ta-live-agency -f compose.yaml up -d --no-build --no-deps --remove-orphans --wait --wait-timeout 120 agency
